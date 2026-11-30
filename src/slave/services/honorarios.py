@@ -177,11 +177,19 @@ class HonorariosService(
             if payload.get("nro_comprobante") is None:
                 payload.pop("nro_comprobante", None)
 
-            # Regla de negocio: los comprobantes que no son Honorarios van al 399.
-            if update_data.tipo != "Honorarios":
+            # Regla de negocio: la partida se fuerza según el tipo, igual que
+            # en add_many (la ACTIVIDAD no se toca: es la de la base de datos):
+            #
+            #   - "Notificaciones" -> "315" (también repara comprobantes
+            #     legados que se hayan guardado con "399").
+            #   - Cualquier otro tipo distinto de "Honorarios" -> "399".
+            #   - "Honorarios" -> si no vino partida (o vino null), no
+            #     pisamos la guardada: un null rompería la validación de
+            #     HonorariosReport al leer.
+            if update_data.tipo == "Notificaciones":
+                payload["partida"] = "315"
+            elif update_data.tipo != "Honorarios":
                 payload["partida"] = "399"
-            # Si es Honorarios y no vino partida (o vino null), no pisamos la
-            # guardada: un null rompería la validación de HonorariosReport al leer.
             elif payload.get("partida") is None:
                 payload.pop("partida", None)
 
@@ -227,17 +235,27 @@ class HonorariosService(
         self, data: List[HonorariosReport], delete_filter: dict = None
     ) -> RouteReturnSchema:
         try:
-            # Regla de negocio: si el tipo no es "Honorarios", la partida de
-            # todos los documentos debe guardarse como "399". Se aplica sobre
-            # el payload crudo (antes de validar) para poder completar la
-            # partida aunque no venga en el request. Normalizamos a dict porque
-            # la ruta genérica del factory envía dicts y
+            # Regla de negocio: la partida de TODOS los documentos se fuerza
+            # según el tipo de comprobante:
+            #
+            #   - "Notificaciones" -> "315" (imputación propia, análoga al
+            #     par Honorarios vs. Comisiones; la ACTIVIDAD nunca se toca:
+            #     siempre viene de la base de datos).
+            #   - Cualquier otro tipo distinto de "Honorarios" -> "399".
+            #   - "Honorarios" -> se conserva la que trae el documento
+            #     (resuelta contra el padrón por el Front).
+            #
+            # Se aplica sobre el payload crudo (antes de validar) para poder
+            # completar la partida aunque no venga en el request. Normalizamos
+            # a dict porque la ruta genérica del factory envía dicts y
             # add_many/{nro_comprobante} envía modelos Pydantic.
             records = [
                 item if isinstance(item, dict) else item.model_dump() for item in data
             ]
             for record in records:
-                if record.get("tipo") != "Honorarios":
+                if record.get("tipo") == "Notificaciones":
+                    record["partida"] = "315"
+                elif record.get("tipo") != "Honorarios":
                     record["partida"] = "399"
 
             # Detección de conflicto (misma filosofía que en
