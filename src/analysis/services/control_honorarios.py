@@ -431,31 +431,45 @@ class ControlHonorariosService:
         if siif is None:
             siif = await self.get_siif_honorarios(params=params)
         siif = pd.DataFrame(siif)
-        siif = siif.loc[:, groupby_cols + ["importe"]]
-        siif = siif.groupby(groupby_cols)["importe"].sum()
-        siif = siif.reset_index()
-        siif = siif.rename(
-            columns={
-                "importe": "siif_importe",
-                "nro_comprobante": "siif_nro",
-                "mes": "siif_mes",
-            }
-        )
+        if not siif.empty:
+            siif = siif.loc[:, groupby_cols + ["importe"]]
+            siif = siif.groupby(groupby_cols)["importe"].sum()
+            siif = siif.reset_index()
+            siif = siif.rename(
+                columns={
+                    "importe": "siif_importe",
+                    "nro_comprobante": "siif_nro",
+                    "mes": "siif_mes",
+                }
+            )
+        else:
+            # Lado SIIF sin datos crudos: columnas sintéticas con los
+            # nombres ya renombrados (mismo criterio que compute_control_haberes).
+            siif = pd.DataFrame(
+                columns=["ejercicio", "siif_nro", "siif_mes", "siif_importe"]
+            )
         # print(f"siif.shape: {siif.shape} - siif.head: {siif.head()}")
 
         if slave is None:
             slave = await self.get_slave_honorarios(params=params)
         slave = pd.DataFrame(slave)
-        slave = slave.loc[:, groupby_cols + ["importe_bruto"]]
-        slave = slave.groupby(groupby_cols)["importe_bruto"].sum()
-        slave = slave.reset_index()
-        slave = slave.rename(
-            columns={
-                "importe_bruto": "slave_importe",
-                "nro_comprobante": "slave_nro",
-                "mes": "slave_mes",
-            }
-        )
+        if not slave.empty:
+            slave = slave.loc[:, groupby_cols + ["importe_bruto"]]
+            slave = slave.groupby(groupby_cols)["importe_bruto"].sum()
+            slave = slave.reset_index()
+            slave = slave.rename(
+                columns={
+                    "importe_bruto": "slave_importe",
+                    "nro_comprobante": "slave_nro",
+                    "mes": "slave_mes",
+                }
+            )
+        else:
+            # Lado Slave sin datos crudos: columnas sintéticas con los
+            # nombres ya renombrados (mismo criterio que compute_control_haberes).
+            slave = pd.DataFrame(
+                columns=["ejercicio", "slave_nro", "slave_mes", "slave_importe"]
+            )
         # print(f"sscc.shape: {sscc.shape} - sscc.head: {sscc.head()}")
 
         df = pd.merge(
@@ -473,6 +487,12 @@ class ControlHonorariosService:
             np.abs(df["siif_importe"] - df["slave_importe"]) > 0.01, True, False
         )
         df["err_mes"] = df["siif_mes"] != df["slave_mes"]
+        # Tras el merge outer, el lado ausente queda en NaN; se rellena
+        # con "" para cumplir el schema (campos str obligatorios de
+        # ControlHonorariosSIIFvsSlaveReport).
+        df[["siif_nro", "slave_nro", "siif_mes", "slave_mes"]] = df[
+            ["siif_nro", "slave_nro", "siif_mes", "slave_mes"]
+        ].fillna("")
         df = df.loc[
             :,
             [
@@ -489,6 +509,9 @@ class ControlHonorariosService:
             ],
         ]
         # print(f"df.shape: {df.shape} - df.head: {df.head()}")
+        if df.empty:
+            return []
+
         df = df.query("err_nro | err_mes | err_importe")
         df = df.sort_values(by=["err_nro", "err_importe", "err_mes"], ascending=False)
         df = df.reset_index(drop=True)
@@ -512,41 +535,57 @@ class ControlHonorariosService:
         if sgf is None:
             sgf = await self.get_sgf_honorarios(params=params)
         sgf = pd.DataFrame(sgf)
-        sgf = sgf.loc[:, groupby_cols + ["importe_bruto", "importe_neto"]]
-        sgf = sgf.groupby(groupby_cols)[["importe_bruto", "importe_neto"]].sum()
-        sgf = sgf.reset_index()
-        sgf = sgf.rename(
-            columns={
-                "importe_bruto": "sgf_importe_bruto",
-                "importe_neto": "sgf_importe_neto",
-            }
-        )
+        if not sgf.empty:
+            sgf = sgf.loc[:, groupby_cols + ["importe_bruto", "importe_neto"]]
+            sgf = sgf.groupby(groupby_cols)[["importe_bruto", "importe_neto"]].sum()
+            sgf = sgf.reset_index()
+            sgf = sgf.rename(
+                columns={
+                    "importe_bruto": "sgf_importe_bruto",
+                    "importe_neto": "sgf_importe_neto",
+                }
+            )
+        else:
+            # Lado SGF sin datos crudos: columnas sintéticas para que el
+            # merge outer no truene (mismo criterio que compute_control_haberes).
+            sgf = pd.DataFrame(
+                columns=groupby_cols + ["sgf_importe_bruto", "sgf_importe_neto"]
+            )
         # print(f"sgf.shape: {sgf.shape} - sgf.head: {sgf.head()}")
 
         if slave is None:
             slave = await self.get_slave_honorarios(params=params)
         slave = pd.DataFrame(slave)
-        slave["importe_neto"] = (
-            slave["importe_bruto"]
-            - slave["iibb"]
-            - slave["lp"]
-            - slave["sellos"]
-            - slave["seguro"]
-            - slave["otras_retenciones"]
-            - slave["anticipo"]
-            - slave["descuento"]
-            - slave["mutual"]
-            - slave["embargo"]
-        )
-        slave = slave.loc[:, groupby_cols + ["importe_bruto", "importe_neto"]]
-        slave = slave.groupby(groupby_cols)[["importe_bruto", "importe_neto"]].sum()
-        slave = slave.reset_index()
-        slave = slave.rename(
-            columns={
-                "importe_bruto": "slave_importe_bruto",
-                "importe_neto": "slave_importe_neto",
-            }
-        )
+        if not slave.empty:
+            slave["importe_neto"] = (
+                slave["importe_bruto"]
+                - slave["iibb"]
+                - slave["lp"]
+                - slave["sellos"]
+                - slave["seguro"]
+                - slave["otras_retenciones"]
+                - slave["anticipo"]
+                - slave["descuento"]
+                - slave["mutual"]
+                - slave["embargo"]
+            )
+            slave = slave.loc[:, groupby_cols + ["importe_bruto", "importe_neto"]]
+            slave = slave.groupby(groupby_cols)[
+                ["importe_bruto", "importe_neto"]
+            ].sum()
+            slave = slave.reset_index()
+            slave = slave.rename(
+                columns={
+                    "importe_bruto": "slave_importe_bruto",
+                    "importe_neto": "slave_importe_neto",
+                }
+            )
+        else:
+            # Lado Slave sin datos crudos (ej. ejercicio recién iniciado):
+            # columnas sintéticas para que el merge outer no truene.
+            slave = pd.DataFrame(
+                columns=groupby_cols + ["slave_importe_bruto", "slave_importe_neto"]
+            )
         # print(f"sscc.shape: {sscc.shape} - sscc.head: {sscc.head()}")
 
         df = pd.merge(
@@ -578,6 +617,9 @@ class ControlHonorariosService:
             ],
         ]
         # print(f"df.shape: {df.shape} - df.head: {df.head()}")
+        if df.empty:
+            return []
+
         df = df.query("abs(dif_importe_bruto) > 0.01 | abs(dif_importe_neto) > 0.01")
         df = df.sort_values(by=groupby_cols, ascending=True)
         df = df.reset_index(drop=True)

@@ -368,5 +368,115 @@ class TestExportControlHonorarios(unittest.IsolatedAsyncioTestCase):
             )
 
 
+# -------------------------------------------------
+def fila_sgf_cruda(ejercicio: int) -> dict:
+    """Fila cruda de SGF con la forma previa al groupby."""
+    return {
+        "ejercicio": ejercicio,
+        "mes": "01/2026",
+        "cta_cte": "130832-05",
+        "beneficiario": "PY A",
+        "importe_bruto": 100.0,
+        "importe_neto": 85.0,
+    }
+
+
+# -------------------------------------------------
+def fila_siif_cruda(ejercicio: int) -> dict:
+    """Fila cruda de SIIF con la forma previa al groupby."""
+    return {
+        "ejercicio": ejercicio,
+        "mes": "01/2026",
+        "nro_comprobante": "00123",
+        "importe": 100.0,
+    }
+
+
+# -------------------------------------------------
+class TestComputeControlHonorarios(unittest.IsolatedAsyncioTestCase):
+    """compute soporta lados vacíos sin KeyError (patrón control_haberes)."""
+
+    # -------------------------------------------------
+    async def test_compute_sgf_con_lados_vacios_no_truena(self) -> None:
+        """Sin crudos de SGF ni Slave el cruce devuelve [] (sin KeyError)."""
+        servicio = construir_servicio(RepositorioFalso(), RepositorioFalso())
+        params = ControlHonorariosFullFilter(ejercicio=2026, limit=None)
+
+        with mock.patch.object(
+            servicio,
+            "get_sgf_honorarios",
+            new=mock.AsyncMock(return_value=[]),
+        ), mock.patch.object(
+            servicio,
+            "get_slave_honorarios",
+            new=mock.AsyncMock(return_value=[]),
+        ):
+            filas = await servicio.compute_control_sgf_vs_slave(params=params)
+
+        self.assertEqual(filas, [])
+
+    # -------------------------------------------------
+    async def test_compute_sgf_solo_sgf_rellena_slave_en_cero(self) -> None:
+        """Lado Slave vacío: la diferencia usa 0 (ejercicio sin crudos)."""
+        servicio = construir_servicio(RepositorioFalso(), RepositorioFalso())
+        params = ControlHonorariosFullFilter(ejercicio=2026, limit=None)
+
+        filas = await servicio.compute_control_sgf_vs_slave(
+            params=params, sgf=[fila_sgf_cruda(2026)], slave=[]
+        )
+
+        self.assertEqual(len(filas), 1)
+        fila = filas[0]
+        self.assertEqual(fila["sgf_importe_bruto"], 100.0)
+        self.assertEqual(fila["slave_importe_bruto"], 0.0)
+        self.assertEqual(fila["dif_importe_bruto"], 100.0)
+        self.assertEqual(fila["sgf_importe_neto"], 85.0)
+        self.assertEqual(fila["slave_importe_neto"], 0.0)
+        self.assertEqual(fila["dif_importe_neto"], 85.0)
+        # La fila valida contra el response_model del endpoint /generate
+        ControlHonorariosSGFvsSlaveReport(**fila)
+
+    # -------------------------------------------------
+    async def test_compute_siif_con_lados_vacios_no_truena(self) -> None:
+        """Sin crudos de SIIF ni Slave el cruce devuelve [] (sin KeyError)."""
+        servicio = construir_servicio(RepositorioFalso(), RepositorioFalso())
+        params = ControlHonorariosFullFilter(ejercicio=2026, limit=None)
+
+        with mock.patch.object(
+            servicio,
+            "get_siif_honorarios",
+            new=mock.AsyncMock(return_value=[]),
+        ), mock.patch.object(
+            servicio,
+            "get_slave_honorarios",
+            new=mock.AsyncMock(return_value=[]),
+        ):
+            filas = await servicio.compute_control_siif_vs_slave(params=params)
+
+        self.assertEqual(filas, [])
+
+    # -------------------------------------------------
+    async def test_compute_siif_solo_siif_rellena_slave_en_cero(self) -> None:
+        """Lado Slave vacío: importe 0 y strings "" para validar el schema."""
+        servicio = construir_servicio(RepositorioFalso(), RepositorioFalso())
+        params = ControlHonorariosFullFilter(ejercicio=2026, limit=None)
+
+        filas = await servicio.compute_control_siif_vs_slave(
+            params=params, siif=[fila_siif_cruda(2026)], slave=[]
+        )
+
+        self.assertEqual(len(filas), 1)
+        fila = filas[0]
+        self.assertEqual(fila["siif_importe"], 100.0)
+        self.assertEqual(fila["slave_importe"], 0.0)
+        self.assertEqual(fila["slave_nro"], "")
+        self.assertEqual(fila["slave_mes"], "")
+        self.assertTrue(fila["err_nro"])
+        self.assertTrue(fila["err_mes"])
+        self.assertTrue(fila["err_importe"])
+        # La fila valida contra el response_model del endpoint /generate
+        ControlHonorariosSIIFvsSlaveReport(**fila)
+
+
 if __name__ == "__main__":
     unittest.main()
