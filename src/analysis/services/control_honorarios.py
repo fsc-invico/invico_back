@@ -284,7 +284,25 @@ class ControlHonorariosService:
         self,
         params: ControlHonorariosFullFilter,
         siif: list[dict] = None,
+        excluir_notificaciones: bool = True,
     ) -> list[dict]:
+        """Crudos de Slave (honorarios) del ejercicio.
+
+        Args:
+            params: Filtro con el ``ejercicio`` a consultar.
+            siif: Parámetro de compatibilidad (no utilizado).
+            excluir_notificaciones: Si ``True`` (por defecto) se
+                descartan los registros con ``tipo = "Notificaciones"``.
+                Pasa ``False`` cuando el llamador necesita esos
+                comprobantes (p.ej. ``control_otros_gastos`` los usa
+                para depurar SIIF).
+
+        Returns:
+            Filas como lista de dicts (vacía si no hay datos).
+
+        Raises:
+            ValueError: Si falta el parámetro ``ejercicio``.
+        """
         if params.ejercicio is None:
             raise ValueError("El parámetro 'ejercicio' es obligatorio.")
 
@@ -306,6 +324,10 @@ class ControlHonorariosService:
                 "nombre_completo": "beneficiario",
             }
         )
+
+        # 2.1 Excluimos los registros de tipo "Notificaciones" (opcional)
+        if excluir_notificaciones:
+            df = df.loc[df["tipo"] != "Notificaciones"]
 
         # 3. Convertimos las columnas numéricas a tipo numérico y rellenamos NaN con 0
         num_cols = [

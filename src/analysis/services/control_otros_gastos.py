@@ -647,8 +647,13 @@ class ControlOtrosGastosSiifService(
         nros_honorarios = set(df.loc[mask_honorarios, "nro_comprobante"])
         hon_params = ControlHonorariosFullFilter(ejercicio=ejercicio, limit=None)
         try:
+            # excluir_notificaciones=False: los comprobantes de
+            # "Notificaciones" de Slave SÍ depuran SIIF acá (no los
+            # cubre ningún otro control), a diferencia del cruce
+            # control_honorarios donde se excluyen.
             slave_hon = await self.honorarios_service.get_slave_honorarios(
-                params=hon_params
+                params=hon_params,
+                excluir_notificaciones=False,
             )
         except HTTPException as exc:
             # Datos de Slave incompletos (p.ej. docs sin nombre_completo)

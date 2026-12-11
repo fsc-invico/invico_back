@@ -180,7 +180,9 @@ class Rfondos04Falso:
 # --------------------------------------------------
 class HonorariosFalso:
     # --------------------------------------------------
-    async def get_slave_honorarios(self, params: Any) -> List[dict]:
+    async def get_slave_honorarios(
+        self, params: Any, excluir_notificaciones: bool = True
+    ) -> List[dict]:
         return [{"nro_comprobante": "00007/05"}]
 
 
