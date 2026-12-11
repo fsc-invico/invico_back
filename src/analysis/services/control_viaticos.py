@@ -497,6 +497,11 @@ class ControlViaticosService(
                     await self.compute_control_rendicion(params=search_params)
                 )
             )
+            # Mismo criterio de orden que la grilla del frontend
+            # (``_ordenar_control_viaticos``): primero las filas con
+            # diferencia de gasto total (por valor absoluto descendente)
+            # y, en segundo lugar, por nro_expte de menor a mayor.
+            control_rendicion = self._ordenar_para_exportacion(control_rendicion)
 
             # 2. Hojas SIIF crudas del mismo ejercicio
             siif_fondos = await self.generate_siif_fondo(ejercicio=params.ejercicio)
@@ -522,6 +527,62 @@ class ControlViaticosService(
                         f"Control Viáticos: error al subir la hoja '{sheet_name}': {e}"
                     )
         logger.info("Control Viáticos: exportación a Google Sheets finalizada")
+
+    # -------------------------------------------------
+    @staticmethod
+    def _ordenar_para_exportacion(df: pd.DataFrame) -> pd.DataFrame:
+        """Ordena la hoja ``control_rendicion_db`` como la grilla del front.
+
+        Criterio (idéntico a ``_ordenar_control_viaticos`` de
+        ``invico_streamlit``):
+
+        1. Primero las filas con ``dif_gasto_total`` distinto de cero
+           (tolerancia de un centavo), ordenadas por el valor ABSOLUTO
+           de la diferencia en orden descendente: así diferencias de
+           igual magnitud y signo opuesto (p.ej. -5500 y 5500) quedan
+           contiguas.
+        2. Después las filas sin diferencia (dif = 0 o nula).
+
+        En ambos grupos el empate se resuelve por ``nro_expte`` de menor
+        a mayor. El orden es estable (``kind="stable"``), de modo que
+        filas con igual clave conservan el orden previo del snapshot.
+
+        No muta el DataFrame recibido: trabaja sobre una copia local y
+        descarta las columnas auxiliares antes de devolverla.
+
+        Args:
+            df: DataFrame del cruce (puede venir vacío).
+
+        Returns:
+            DataFrame ordenado (o el original sin cambios si está vacío
+            o no contiene la columna ``dif_gasto_total``).
+        """
+        if df.empty or "dif_gasto_total" not in df.columns:
+            return df
+
+        ordenado = df.copy()
+        abs_dif: pd.Series = (
+            pd.to_numeric(ordenado["dif_gasto_total"], errors="coerce")
+            .fillna(0.0)
+            .abs()
+        )
+        ordenado["_abs_dif"] = abs_dif
+        # Tolerancia 0.01 (centavo): diferencia real de gasto total.
+        ordenado["_tiene_dif"] = (abs_dif > 0.01).astype("int8")
+
+        by: list[str] = ["_tiene_dif", "_abs_dif"]
+        ascending: list[bool] = [False, False]
+        if "nro_expte" in ordenado.columns:
+            by.append("nro_expte")
+            ascending.append(True)
+
+        ordenado = ordenado.sort_values(
+            by=by,
+            ascending=ascending,
+            na_position="last",
+            kind="stable",
+        )
+        return ordenado.drop(columns=["_abs_dif", "_tiene_dif"])
 
     # -------------------------------------------------
     @staticmethod

@@ -480,6 +480,79 @@ class TestExportControlViaticos(unittest.IsolatedAsyncioTestCase):
                 call.kwargs["spreadsheet_key"], SPREADSHEET_KEY_CONTROL_VIATICOS
             )
 
+    # -------------------------------------------------
+    async def test_hoja_control_rendicion_respeta_el_orden_de_la_grilla(
+        self,
+    ) -> None:
+        """La hoja sube primero las diferencias y luego por nro_expte.
+
+        Mismo criterio que la grilla del frontend
+        (``_ordenar_control_viaticos``): filas con ``dif_gasto_total``
+        distinto de cero primero, ordenadas por valor absoluto
+        descendente (-5500 y 5500 contiguas) y, después, las filas sin
+        diferencia; en ambos grupos, ``nro_expte`` de menor a mayor.
+        """
+
+        def fila(nro_expte: str, dif: float) -> dict:
+            datos = fila_valida(2024)
+            datos["nro_expte"] = nro_expte
+            datos["dif_gasto_total"] = dif
+            return datos
+
+        filas = [
+            fila("90000052024", 0.0),
+            fila("90000012024", 5500.0),
+            fila("90000022024", -5500.0),
+            fila("90000032024", -10.0),
+            fila("90000042024", 0.0),
+        ]
+        servicio = construir_servicio(RepositorioFalso())
+
+        with mock.patch(
+            "src.analysis.services.control_viaticos."
+            "upload_multiple_dataframes_to_google_sheets"
+        ) as upload_mock, mock.patch.object(
+            servicio,
+            "get_all",
+            new=mock.AsyncMock(return_value=[]),
+        ), mock.patch.object(
+            servicio,
+            "compute_control_rendicion",
+            new=mock.AsyncMock(return_value=filas),
+        ), mock.patch.object(
+            servicio,
+            "generate_siif_fondo",
+            new=mock.AsyncMock(return_value=pd.DataFrame()),
+        ), mock.patch.object(
+            servicio,
+            "generate_siif_gastos",
+            new=mock.AsyncMock(return_value=pd.DataFrame()),
+        ), mock.patch.object(
+            servicio,
+            "generate_banco",
+            new=mock.AsyncMock(return_value=pd.DataFrame()),
+        ):
+            await servicio._export_to_google_sheets(
+                params=ControlViaticosLiteFilter(ejercicio=2024)
+            )
+
+        # La primera hoja subida es control_rendicion_db
+        hoja_control = upload_mock.call_args_list[0].args[0][0]
+        df_subido = hoja_control[0]
+        self.assertEqual(hoja_control[1], "control_rendicion_db")
+        self.assertEqual(
+            df_subido["nro_expte"].tolist(),
+            [
+                "90000012024",  # dif +5500 (mayor absoluto)
+                "90000022024",  # dif -5500 (contigua a la anterior)
+                "90000032024",  # dif -10
+                "90000042024",  # sin dif -> por nro_expte
+                "90000052024",  # sin dif -> por nro_expte
+            ],
+        )
+        # Las columnas auxiliares de orden no llegan a la hoja
+        self.assertNotIn("_abs_dif", df_subido.columns)
+        self.assertNotIn("_tiene_dif", df_subido.columns)
 
     # -------------------------------------------------
     def test_sube_hojas_sin_celdas_nan(self) -> None:
