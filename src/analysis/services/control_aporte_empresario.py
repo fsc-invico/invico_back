@@ -412,24 +412,31 @@ class ControlAporteEmpresarioService(
     ) -> dict[str, Any]:
         """Encola la exportación a Google Sheets y responde de inmediato.
 
-        Sube las hojas ``recursos_siif_db``, ``retenciones_siif_db``,
-        ``retenciones_icaro_db``, ``control_cruzado_siif_db`` y
-        ``control_cruzado_icaro_db``. NO se genera el archivo Excel
-        (patrón ``control_viaticos``): el trabajo pesado corre como tarea
-        de fondo para no bloquear el event loop ni agotar el timeout de
-        Koyeb.
+        Sube las hojas ``control_cruzado_siif_db`` (el cruce que ve el
+        usuario y que alimenta la vista "SIIF + Ajustes"),
+        ``control_cruzado_icaro_db``, ``recursos_siif_db``,
+        ``retenciones_siif_db`` y ``retenciones_icaro_db``. NO se genera
+        el archivo Excel (patrón ``control_viaticos``): el trabajo pesado
+        corre como tarea de fondo para no bloquear el event loop ni
+        agotar el timeout de Koyeb.
 
         Se encola con ``asyncio.create_task`` (y no con ``BackgroundTasks``)
         para ser compatible con la ruta ``/export`` del
         ``GenericRouterFactory``, que no inyecta ``BackgroundTasks``.
+
+        Nota: la respuesta es inmediata mientras que la suba corre en
+        background, por lo que el cliente debe esperar unos segundos
+        antes de descargar el .xlsx si no quiere leer la versión anterior
+        de las hojas.
         """
         asyncio.create_task(self._export_to_google_sheets(params))
         return {
             "title": "Exportación a Google Sheets iniciada",
             "detail": (
                 "El Google Sheet se actualizará en segundo plano con las hojas: "
-                "recursos_siif_db, retenciones_siif_db, retenciones_icaro_db, "
-                "control_cruzado_siif_db y control_cruzado_icaro_db."
+                "control_cruzado_siif_db, control_cruzado_icaro_db, "
+                "recursos_siif_db, retenciones_siif_db y retenciones_icaro_db. "
+                "Esperá a que termine antes de descargar el archivo."
             ),
             "spreadsheet_key": SPREADSHEET_KEY_CONTROL_APORTE_EMPRESARIO,
         }
@@ -477,13 +484,18 @@ class ControlAporteEmpresarioService(
                 else await self.generate_siif(params=filter_params)
             )
 
-            # 2. DataFrames + upload hoja por hoja (fuera del event loop)
+            # 2. DataFrames + upload hoja por hoja (fuera del event loop).
+            #    Los cruces van PRIMERO: son las hojas que lee el usuario
+            #    (control_cruzado_siif_db alimenta la vista "SIIF +
+            #    Ajustes"), así se refrescan antes y la ventana en la que
+            #    una descarga tardía podría leer la versión anterior queda
+            #    mínima.
             sheets: list[tuple[pd.DataFrame, str]] = [
+                (pd.DataFrame(data_control_siif), "control_cruzado_siif_db"),
+                (pd.DataFrame(data_control_icaro), "control_cruzado_icaro_db"),
                 (pd.DataFrame(data_recursos), "recursos_siif_db"),
                 (pd.DataFrame(data_retenciones_siif), "retenciones_siif_db"),
                 (pd.DataFrame(data_retenciones_icaro), "retenciones_icaro_db"),
-                (pd.DataFrame(data_control_siif), "control_cruzado_siif_db"),
-                (pd.DataFrame(data_control_icaro), "control_cruzado_icaro_db"),
             ]
             for df, sheet_name in sheets:
                 try:
