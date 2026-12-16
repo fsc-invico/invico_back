@@ -17,11 +17,13 @@ from ...icaro.schemas import CargaFullFilter
 from ...icaro.services import CargaServiceDependency
 from ...siif.schemas import (
     GtoRpa03gFullFilter,
+    Rcg01UejpFullFilter,
     Rf602FullFilter,
     Rfondo07tpFullFilter,
 )
 from ...siif.services import (
     GtoRpa03gServiceDependency,
+    Rcg01UejpServiceDependency,
     Rf602ServiceDependency,
     Rfondo07tpServiceDependency,
 )
@@ -52,6 +54,7 @@ class ControlIcaroService:
     icaro_service: CargaServiceDependency
     rf602_service: Rf602ServiceDependency
     rfondo07tp_service: Rfondo07tpServiceDependency
+    rcg01_service: Rcg01UejpServiceDependency
 
     # -------------------------------------------------
     async def get_siif_gastos(
@@ -461,6 +464,37 @@ class ControlIcaroService:
             siif_gtos = await self.get_siif_gastos(params=params)
         siif_gtos = pd.DataFrame(siif_gtos)
         siif_gtos = siif_gtos.loc[siif_gtos["clase_reg"] == "REG"]
+
+        # Depura MAP: los MAP y el comprobante positivo que revierten
+        # (MAP.nro_origen = nro_entrada del positivo). Sin este paso, el
+        # left merge por siif_nro_fondo duplica cada fondo: una fila con
+        # el registro positivo y otra con su reversión MAP (eran las
+        # filas 3 a 6 repetidas de la hoja 'Control PA6'). Mismo
+        # criterio que el paso 3 de
+        # ControlOtrosGastosSiifService.compute_otros_gastos_siif.
+        columnas_map = {"clase_mod", "nro_comprobante", "nro_entrada"}
+        if not siif_gtos.empty and columnas_map <= set(siif_gtos.columns):
+            rcg_params = Rcg01UejpFullFilter(
+                ejercicio=str(params.ejercicio), limit=None
+            )
+            rcg_params.set_extra_filter({"clase_mod": "MAP"})
+            mapas = await self.rcg01_service.get_all(params=rcg_params)
+            if mapas:
+                nros_map = {m.nro_comprobante for m in mapas if m.nro_comprobante}
+                nros_origen = {m.nro_origen for m in mapas if m.nro_origen}
+                antes: int = len(siif_gtos)
+                siif_gtos = siif_gtos.loc[~(siif_gtos["clase_mod"] == "MAP")]
+                siif_gtos = siif_gtos.loc[
+                    ~siif_gtos["nro_comprobante"].isin(nros_map)
+                ]
+                siif_gtos = siif_gtos.loc[
+                    ~siif_gtos["nro_entrada"].isin(nros_origen)
+                ]
+                logger.info(
+                    f"Control PA6 {params.ejercicio} → MAP depurados: "
+                    f"{antes - len(siif_gtos)} filas"
+                )
+
         siif_gtos = siif_gtos.loc[:, select + ["nro_fondo", "clase_reg"]]
         siif_gtos["nro_fondo"] = (
             siif_gtos["nro_fondo"].str.zfill(5) + "/" + siif_gtos.mes.str[-2:]

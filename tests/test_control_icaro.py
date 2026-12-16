@@ -6,6 +6,7 @@
   en background hacia la spreadsheet key del módulo.
 - ``_build_df_and_upload`` sanitiza NaN y descarta los id internos.
 - Superficie de rutas: crudos/compute + ``/export``.
+- ``compute_control_pa6`` depura MAP y el positivo que revierten.
 
 Ejecutar desde la raíz del proyecto:
 
@@ -15,13 +16,14 @@ Ejecutar desde la raíz del proyecto:
 import asyncio
 import json
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import pandas as pd
 from fastapi import HTTPException
 
 from src.analysis.routes.control_icaro import control_icaro_router
-from src.analysis.schemas import ControlIcaroLiteFilter
+from src.analysis.schemas import ControlIcaroFullFilter, ControlIcaroLiteFilter
 from src.analysis.services import ControlIcaroService
 from src.analysis.services.control_icaro import SPREADSHEET_KEY_CONTROL_ICARO
 
@@ -44,6 +46,7 @@ def construir_servicio() -> ControlIcaroService:
         icaro_service=None,
         rf602_service=None,
         rfondo07tp_service=None,
+        rcg01_service=None,
     )
 
 
@@ -199,6 +202,213 @@ class TestRutasControlIcaro(unittest.TestCase):
         faltantes = esperadas - rutas
 
         self.assertFalse(faltantes, f"Faltan rutas: {sorted(faltantes)}")
+
+
+# --------------------------------------------------
+class Rcg01Falso:
+    """rcg01_uejp simulado: devuelve los MAP configurados."""
+
+    def __init__(self, mapas: list) -> None:
+        self._mapas = mapas
+
+    async def get_all(self, params) -> list:
+        return self._mapas
+
+
+# --------------------------------------------------
+class TestComputeControlPa6DepuraMAP(unittest.IsolatedAsyncioTestCase):
+    """compute_control_pa6 depura MAP y el positivo que revierten.
+
+    Sin la depuración, el left merge por ``siif_nro_fondo`` duplica el
+    fondo: una fila con el registro positivo y otra con su reversión
+    MAP. Ese era el origen de las filas 3 a 6 repetidas de la hoja
+    'Control PA6' de Control Icaro.xlsx.
+    """
+
+    # --------------------------------------------------
+    async def test_filas_repetidas_por_map_desaparecen(self) -> None:
+        """El fondo con positivo + MAP desaparece; el sano sobrevive."""
+        servicio = ControlIcaroService(
+            gastos_service=None,
+            icaro_service=None,
+            rf602_service=None,
+            rfondo07tp_service=None,
+            rcg01_service=Rcg01Falso(
+                [SimpleNamespace(nro_comprobante="03010/26", nro_origen="01000")]
+            ),
+        )
+        siif_fdos = [
+            {
+                "ejercicio": 2026,
+                "nro_fondo": "00263",
+                "mes": "04/2026",
+                "ingresos": 4851827.0,
+                "saldo": 4851827.0,
+            },
+            {
+                "ejercicio": 2026,
+                "nro_fondo": "00291",
+                "mes": "04/2026",
+                "ingresos": 5200778.21,
+                "saldo": 5200778.21,
+            },
+        ]
+        siif_gtos = [
+            {  # positivo revertido por el MAP de abajo
+                "ejercicio": 2026,
+                "nro_comprobante": "02490/26",
+                "fuente": "11",
+                "importe": 4851827.0,
+                "mes": "10/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "nro_fondo": "00263",
+                "clase_reg": "REG",
+                "clase_mod": "NOR",
+                "nro_entrada": "01000",
+            },
+            {  # reversión MAP del positivo anterior
+                "ejercicio": 2026,
+                "nro_comprobante": "03010/26",
+                "fuente": "11",
+                "importe": -4851827.0,
+                "mes": "12/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "nro_fondo": "00263",
+                "clase_reg": "REG",
+                "clase_mod": "MAP",
+                "nro_entrada": "01001",
+            },
+            {  # registro sano de otro fondo (sin MAP): sobrevive
+                "ejercicio": 2026,
+                "nro_comprobante": "02494/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "10/2026",
+                "cta_cte": "130832007",
+                "cuit": "30632351514",
+                "nro_fondo": "00291",
+                "clase_reg": "REG",
+                "clase_mod": "NOR",
+                "nro_entrada": "02000",
+            },
+        ]
+        icaro = [
+            {  # PA6 que calza con los 2 fondos de SIIF
+                "ejercicio": 2026,
+                "nro_comprobante": "00263/26",
+                "fuente": "11",
+                "importe": 4851827.0,
+                "mes": "04/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "tipo": "PA6",
+            },
+            {
+                "ejercicio": 2026,
+                "nro_comprobante": "00291/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "04/2026",
+                "cta_cte": "130832007",
+                "cuit": "30632351514",
+                "tipo": "PA6",
+            },
+            {  # REG con cuit distinto al de SIIF: la fila queda con error
+                "ejercicio": 2026,
+                "nro_comprobante": "02494/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "10/2026",
+                "cta_cte": "130832007",
+                "cuit": "20260375149",
+                "tipo": "REG",
+            },
+        ]
+
+        resultado = await servicio.compute_control_pa6(
+            params=ControlIcaroFullFilter(ejercicio=2026),
+            siif_fdos=siif_fdos,
+            siif_gtos=siif_gtos,
+            icaro=icaro,
+        )
+
+        nros_fondo = [fila["siif_nro_fondo"] for fila in resultado]
+        # El fondo 00263 no deja filas: ni las dos repetidas que
+        # generaban el positivo + MAP, ni una huérfana sin registro.
+        self.assertNotIn("00263/26", nros_fondo)
+        # El registro sano del fondo 00291 sigue visible, una sola vez.
+        self.assertEqual(nros_fondo, ["00291/26"])
+        self.assertEqual(resultado[0]["siif_nro_reg"], "02494/26")
+
+    # --------------------------------------------------
+    async def test_sin_maps_en_rcg01_no_filtra(self) -> None:
+        """Sin MAPs en rcg01 no se depura nada (filas sanas intactas)."""
+        servicio = ControlIcaroService(
+            gastos_service=None,
+            icaro_service=None,
+            rf602_service=None,
+            rfondo07tp_service=None,
+            rcg01_service=Rcg01Falso([]),
+        )
+        siif_fdos = [
+            {
+                "ejercicio": 2026,
+                "nro_fondo": "00291",
+                "mes": "04/2026",
+                "ingresos": 5200778.21,
+                "saldo": 5200778.21,
+            },
+        ]
+        siif_gtos = [
+            {
+                "ejercicio": 2026,
+                "nro_comprobante": "02494/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "10/2026",
+                "cta_cte": "130832007",
+                "cuit": "30632351514",
+                "nro_fondo": "00291",
+                "clase_reg": "REG",
+                "clase_mod": "NOR",
+                "nro_entrada": "02000",
+            },
+        ]
+        icaro = [
+            {
+                "ejercicio": 2026,
+                "nro_comprobante": "00291/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "04/2026",
+                "cta_cte": "130832007",
+                "cuit": "30632351514",
+                "tipo": "PA6",
+            },
+            {
+                "ejercicio": 2026,
+                "nro_comprobante": "02494/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "10/2026",
+                "cta_cte": "130832007",
+                "cuit": "20260375149",
+                "tipo": "REG",
+            },
+        ]
+
+        resultado = await servicio.compute_control_pa6(
+            params=ControlIcaroFullFilter(ejercicio=2026),
+            siif_fdos=siif_fdos,
+            siif_gtos=siif_gtos,
+            icaro=icaro,
+        )
+
+        self.assertEqual(len(resultado), 1)
+        self.assertEqual(resultado[0]["siif_nro_fondo"], "00291/26")
+        self.assertEqual(resultado[0]["siif_nro_reg"], "02494/26")
 
 
 if __name__ == "__main__":
