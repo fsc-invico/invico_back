@@ -7,6 +7,7 @@
 - ``_build_df_and_upload`` sanitiza NaN y descarta los id internos.
 - Superficie de rutas: crudos/compute + ``/export``.
 - ``compute_control_pa6`` depura MAP y el positivo que revierten.
+- ``compute_control_comprobantes`` depura MAP y su original (solo SIIF).
 
 Ejecutar desde la raíz del proyecto:
 
@@ -409,6 +410,194 @@ class TestComputeControlPa6DepuraMAP(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(resultado), 1)
         self.assertEqual(resultado[0]["siif_nro_fondo"], "00291/26")
         self.assertEqual(resultado[0]["siif_nro_reg"], "02494/26")
+
+
+# --------------------------------------------------
+class TestComputeControlComprobantesDepuraMAP(unittest.IsolatedAsyncioTestCase):
+    """compute_control_comprobantes depura MAP y su original.
+
+    El MAP y el registro positivo que revierte se depuran SOLO del
+    lado SIIF. Si Icaro aún conserva el original, su fila queda
+    listada como icaro-sin-siif: es una señal para que el usuario
+    corrija Icaro (no se depura ese lado).
+    """
+
+    # --------------------------------------------------
+    async def test_depura_siif_y_alerta_en_icaro(self) -> None:
+        """MAP y original salen de SIIF; Icaro los lista como error."""
+        servicio = ControlIcaroService(
+            gastos_service=None,
+            icaro_service=None,
+            rf602_service=None,
+            rfondo07tp_service=None,
+            rcg01_service=Rcg01Falso(
+                [SimpleNamespace(nro_comprobante="03010/26", nro_origen="2490")]
+            ),
+        )
+        siif = [
+            {  # original revertido por el MAP (también está en Icaro)
+                "ejercicio": 2026,
+                "nro_comprobante": "02490/26",
+                "fuente": "11",
+                "importe": 4851827.0,
+                "mes": "10/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "partida": "421",
+                "clase_reg": "REG",
+                "nro_fondo": "00263",
+                "clase_mod": "NOR",
+                "nro_entrada": "2490",
+            },
+            {  # reversión MAP del original anterior
+                "ejercicio": 2026,
+                "nro_comprobante": "03010/26",
+                "fuente": "11",
+                "importe": -4851827.0,
+                "mes": "12/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "partida": "421",
+                "clase_reg": "REG",
+                "nro_fondo": "00263",
+                "clase_mod": "MAP",
+                "nro_entrada": "3010",
+            },
+            {  # comprobante sano (cuit distinto a Icaro): sobrevive
+                "ejercicio": 2026,
+                "nro_comprobante": "02494/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "10/2026",
+                "cta_cte": "130832007",
+                "cuit": "30632351514",
+                "partida": "421",
+                "clase_reg": "REG",
+                "nro_fondo": "00291",
+                "clase_mod": "NOR",
+                "nro_entrada": "2494",
+            },
+        ]
+        icaro = [
+            {  # contraparte del original: DEBE quedar listada como
+                # icaro-sin-siif (señal para corregir Icaro)
+                "ejercicio": 2026,
+                "nro_comprobante": "02490/26",
+                "fuente": "11",
+                "importe": 4851827.0,
+                "mes": "10/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "partida": "421",
+                "tipo": "REG",
+            },
+            {  # par sano con cuit erróneo: queda listado
+                "ejercicio": 2026,
+                "nro_comprobante": "02494/26",
+                "fuente": "11",
+                "importe": 5200778.21,
+                "mes": "10/2026",
+                "cta_cte": "130832007",
+                "cuit": "20260375149",
+                "partida": "421",
+                "tipo": "REG",
+            },
+            {  # solo Icaro: queda listado (error real)
+                "ejercicio": 2026,
+                "nro_comprobante": "00001/26",
+                "fuente": "11",
+                "importe": 100.0,
+                "mes": "01/2026",
+                "cta_cte": "130832005",
+                "cuit": "20000000000",
+                "partida": "354",
+                "tipo": "CYO",
+            },
+        ]
+
+        resultado = await servicio.compute_control_comprobantes(
+            params=ControlIcaroFullFilter(ejercicio=2026),
+            siif=siif,
+            icaro=icaro,
+        )
+
+        nros_siif = {fila["siif_nro"] for fila in resultado}
+        nros_icaro = {fila["icaro_nro"] for fila in resultado}
+        # El MAP y su original se depuran SOLO del lado SIIF...
+        self.assertNotIn("03010/26", nros_siif)
+        self.assertNotIn("02490/26", nros_siif)
+        # ...pero si Icaro aún conserva el original, queda listado
+        # como icaro-sin-siif (el usuario debe corregir Icaro).
+        self.assertIn("02490/26", nros_icaro)
+        # El comprobante sano y el icaro-sin-siif ajeno siguen listados
+        self.assertIn("02494/26", nros_siif)
+        self.assertIn("00001/26", nros_icaro)
+
+    # --------------------------------------------------
+    async def test_sin_maps_en_rcg01_no_filtra(self) -> None:
+        """Sin MAPs en rcg01 el listado no cambia (nada se depura)."""
+        servicio = ControlIcaroService(
+            gastos_service=None,
+            icaro_service=None,
+            rf602_service=None,
+            rfondo07tp_service=None,
+            rcg01_service=Rcg01Falso([]),
+        )
+        siif = [
+            {
+                "ejercicio": 2026,
+                "nro_comprobante": "02490/26",
+                "fuente": "11",
+                "importe": 4851827.0,
+                "mes": "10/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "partida": "421",
+                "clase_reg": "REG",
+                "nro_fondo": "00263",
+                "clase_mod": "NOR",
+                "nro_entrada": "2490",
+            },
+            {
+                "ejercicio": 2026,
+                "nro_comprobante": "03010/26",
+                "fuente": "11",
+                "importe": -4851827.0,
+                "mes": "12/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "partida": "421",
+                "clase_reg": "REG",
+                "nro_fondo": "00263",
+                "clase_mod": "MAP",
+                "nro_entrada": "3010",
+            },
+        ]
+        icaro = [
+            {
+                "ejercicio": 2026,
+                "nro_comprobante": "02490/26",
+                "fuente": "11",
+                "importe": 4851827.0,
+                "mes": "10/2026",
+                "cta_cte": "130832013",
+                "cuit": "30566041711",
+                "partida": "421",
+                "tipo": "REG",
+            },
+        ]
+
+        resultado = await servicio.compute_control_comprobantes(
+            params=ControlIcaroFullFilter(ejercicio=2026),
+            siif=siif,
+            icaro=icaro,
+        )
+
+        nros_siif = {fila["siif_nro"] for fila in resultado}
+        # Sin MAPs conocidos no se depura nada: el MAP sigue listado
+        # (el par original SIIF-Icaro calza y no genera error).
+        self.assertIn("03010/26", nros_siif)
+        self.assertNotIn("02490/26", nros_siif)
 
 
 if __name__ == "__main__":

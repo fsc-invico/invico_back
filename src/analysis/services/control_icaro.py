@@ -317,6 +317,37 @@ class ControlIcaroService:
         siif.loc[(siif.clase_reg == "REG") & (siif.nro_fondo.isnull()), "clase_reg"] = (
             "CYO"
         )
+
+        # Depura MAP: en vez de listar el MAP, se depura también el
+        # registro original que revierte (MAP.nro_origen = nro_entrada
+        # del positivo). Sin este paso, el outer merge por
+        # nro_comprobante lista ambos (el MAP y el positivo) como filas
+        # sin contraparte en Icaro. Mismo criterio que el paso 3 de
+        # ControlOtrosGastosSiifService.compute_otros_gastos_siif y que
+        # compute_control_pa6. SOLO se depura el lado SIIF: si Icaro
+        # aún conserva un comprobante depurado, su fila queda listada
+        # como icaro-sin-siif a propósito, para que el usuario corrija
+        # Icaro (p. ej. actualizando su nro de comprobante a la última
+        # versión vigente en SIIF).
+        columnas_map = {"clase_mod", "nro_comprobante", "nro_entrada"}
+        if not siif.empty and columnas_map <= set(siif.columns):
+            rcg_params = Rcg01UejpFullFilter(
+                ejercicio=str(params.ejercicio), limit=None
+            )
+            rcg_params.set_extra_filter({"clase_mod": "MAP"})
+            mapas = await self.rcg01_service.get_all(params=rcg_params)
+            if mapas:
+                nros_map = {m.nro_comprobante for m in mapas if m.nro_comprobante}
+                nros_origen = {m.nro_origen for m in mapas if m.nro_origen}
+                antes: int = len(siif)
+                siif = siif.loc[~(siif["clase_mod"] == "MAP")]
+                siif = siif.loc[~siif["nro_comprobante"].isin(nros_map)]
+                siif = siif.loc[~siif["nro_entrada"].isin(nros_origen)]
+                logger.info(
+                    f"Control Comprobantes {params.ejercicio} → MAP "
+                    f"depurados: {antes - len(siif)} filas (SIIF)"
+                )
+
         siif = siif.loc[:, select + ["clase_reg"]]
         siif = siif.rename(
             columns={
