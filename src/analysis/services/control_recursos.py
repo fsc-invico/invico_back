@@ -15,7 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 # from pydantic import ValidationError
 from ...config import logger
 from ...sscc.schemas import BancoINVICOFullFilter
-from ...sscc.services import BancoINVICOServiceDependency
+from ...sscc.services import BancoINVICOServiceDependency, CtasCtesServiceDependency
 from ...siif.schemas import Rci02FullFilter
 from ...siif.services import Rci02ServiceDependency
 from ...utils import (
@@ -57,6 +57,7 @@ class ControlRecursosService(
     repository: ControlRecursosRepositoryDependency
     siif_service: Rci02ServiceDependency
     banco_service: BancoINVICOServiceDependency
+    cta_cte_service: CtasCtesServiceDependency
 
     def __post_init__(self):
         # Como usamos @dataclass, el __init__ se genera solo.
@@ -110,7 +111,9 @@ class ControlRecursosService(
 
         Replica el cómputo que el frontend ejecutaba localmente en
         ``compute_control_recursos``: filtro de comprobantes verificados,
-        mapeo de grupo (FONAVI / RECUPEROS / OTROS), suma de importes por
+        homologación de ``cta_cte`` vía Ctas Ctes (códigos crudos de SIIF
+        y del banco al formato canónico), mapeo de grupo (FONAVI /
+        RECUPEROS / OTROS), suma de importes por
         ``[ejercicio, mes, cta_cte, grupo]`` y ``merge outer`` entre SIIF
         y depósitos del Banco INVICO.
 
@@ -172,6 +175,16 @@ class ControlRecursosService(
         if df.empty:
             return pd.DataFrame(columns=group_by + ["recursos_siif"])
 
+        # Homologación de la cta. cte. cruda de SIIF al formato canónico
+        # (nexo ``siif_recursos_cta_cte``): la colección guarda códigos
+        # crudos como '711102705' / '130832012' y el mapeo de grupo exige
+        # '10270' / '130832-12'. Sin esto todo cae en OTROS. Sin match se
+        # conserva el original y nunca se pisa un valor ya canónico.
+        # Paridad con control_aporte_empresario.
+        df = await self.cta_cte_service.cta_cte_unifier(
+            df, "siif_recursos_cta_cte"
+        )
+
         # Unificación de glosas MACRO (mapeo histórico del front)
         df.loc[df["glosa"].str.contains("MACRO", na=False), "cta_cte"] = "Macro"
         df["grupo"] = np.where(
@@ -226,6 +239,11 @@ class ControlRecursosService(
 
         if df.empty:
             return pd.DataFrame(columns=group_by + ["depositos_banco"])
+
+        # Homologación al formato canónico (nexo ``sscc_cta_cte``): los
+        # depósitos históricos traen códigos crudos ('22110270-05'); sin
+        # unificar no cruzan con los recursos SIIF ya homologados.
+        df = await self.cta_cte_service.cta_cte_unifier(df, "sscc_cta_cte")
 
         df["grupo"] = np.where(
             df["cta_cte"] == "10270",
