@@ -42,12 +42,11 @@ SPREADSHEET_KEY_CONTROL_VIATICOS: str = "1alo5UBd7YRIBhSXqfo_c5Lz8JBfU3CXrVC0XOm
 # cruce (llegan con las columnas ``siif_`` en 0).
 NRO_EXPTE_PLACEHOLDER: str = "000000000000"
 
-# nro_expte asignado a los comprobantes de SIIF fondos (PA3/REV) que
-# todavía no tienen contraparte en SIIF gastos (fondo aún no rendido):
-# sin un gasto del mismo nro_fondo no hay expediente que heredar, pero
-# no se los pierde del cruce (quedan agrupados en una sola fila por
-# ejercicio, igual que los movimientos de banco sin expediente).
-NRO_EXPTE_SIN_GASTOS_PLACEHOLDER: str = "SIN NRO EXPTE"
+# Sufijo del nro_expte sintético de los comprobantes de SIIF fondos
+# (PA3/REV) sin contraparte en SIIF gastos: cada uno queda en su propia
+# fila con clave única "<nro_fondo> SIN RENDIR" (p.ej. "1105 SIN RENDIR")
+# en vez de perderse o de agruparse todos en una sola fila.
+NRO_EXPTE_SIN_RENDIR_SUFFIX: str = " SIN RENDIR"
 
 # Serializa las exportaciones para que dos tareas simultáneas no
 # intercaleen sus chunks dentro de la misma hoja.
@@ -293,14 +292,19 @@ class ControlViaticosService(
         Replica el cómputo del script original de invicofapy: rfondos04
         (PA3/REV) por ``nro_fondo``, gastos 372/373 por ``nro_expte`` y
         movimientos del banco (029/040/005) por ``nro_expte``, con las
-        derivadas ``siif_saldo_anticipo``, ``siif_gasto_total`` y
-        ``dif_gasto_total``.
+        derivadas ``siif_saldo_anticipo``, ``siif_egreso_total`` y
+        ``dif_egreso_total``. ``siif_rendicion`` y ``siif_reversion``
+        se guardan con signo negativo (criterio de egreso), de modo que
+        ``siif_saldo_anticipo`` = anticipo + reversión + rendición y
+        ``siif_egreso_total`` = anticipo + reversión + reembolso (la
+        misma suma que ``sscc_egreso_total`` del lado del banco).
 
         El ``nro_expte`` de cada comprobante de fondo se obtiene del
         gasto del mismo ``nro_fondo`` (372 o 373); los fondos sin
-        contraparte en SIIF gastos (aún no rendidos) se incluyen igual
-        con ``NRO_EXPTE_SIN_GASTOS_PLACEHOLDER`` ("SIN NRO EXPTE") en
-        lugar de quedar fuera del cruce.
+        contraparte en SIIF gastos (aún no rendidos) se incluyen en su
+        propia fila con un nro_expte sintético único
+        ("<nro_fondo> SIN RENDIR", p.ej. "1105 SIN RENDIR") y con su
+        fondo en ``siif_nro_fondo``.
 
         El campo ``siif_nro_fondo`` (luego de ``nro_expte``) se deriva
         solo del SIIF: los gastos aportan el fondo de cada expediente
@@ -360,7 +364,7 @@ class ControlViaticosService(
                     "sscc_anticipo",
                     "sscc_reversion",
                     "sscc_reembolso",
-                    "sscc_gasto_total",
+                    "sscc_egreso_total",
                 ]
             )
         else:
@@ -386,7 +390,7 @@ class ControlViaticosService(
                 .sum()
                 .reset_index()
             )
-            sscc["sscc_gasto_total"] = (
+            sscc["sscc_egreso_total"] = (
                 sscc.sscc_anticipo + sscc.sscc_reversion + sscc.sscc_reembolso
             )
 
@@ -406,38 +410,44 @@ class ControlViaticosService(
         # El nro_expte de cada comprobante de fondo (PA3/REV) sale de los
         # gastos del mismo nro_fondo (rendición 372 o reembolso 373). Un
         # fondo sin contraparte en SIIF gastos (aún no rendido) no tiene
-        # expediente que heredar: se incluye igual en el cruce con
-        # ``NRO_EXPTE_SIN_GASTOS_PLACEHOLDER``, agrupado en una sola fila
-        # por ejercicio (mismo criterio que los movimientos de banco sin
-        # expediente, que usan ``NRO_EXPTE_PLACEHOLDER``).
+        # expediente que heredar: en vez de perderlo o agruparlo en una
+        # sola fila, se le asigna un nro_expte sintético único
+        # "<nro_fondo> SIN RENDIR" (p.ej. "1105 SIN RENDIR") para que
+        # cada fondo tenga su propia fila en el cruce y en el snapshot
+        # (clave [ejercicio, nro_expte] de add_many).
         fondo_a_expte = (
             siif.dropna(subset=["nro_fondo", "nro_expte"])
             .drop_duplicates(subset=["nro_fondo"], keep="first")
             .set_index("nro_fondo")["nro_expte"]
         )
         # ``siif_nro_fondo`` por expediente: lo aportan los gastos SIIF
-        # (372/373), que son los que vinculan nro_expte con nro_fondo.
-        # Las filas que solo existen en el banco no matchean acá y
-        # quedan en None (el campo viene del SIIF).
+        # (372/373) y, en las filas sintéticas, el propio fondo. Las
+        # filas que solo existen en el banco no matchean acá y quedan en
+        # None (el campo viene del SIIF).
         expte_a_fondos = (
             siif.dropna(subset=["nro_expte", "nro_fondo"])
             .drop_duplicates(subset=["nro_expte", "nro_fondo"])
             .groupby("nro_expte")["nro_fondo"]
             .agg(self._unir_nro_fondos)
         )
-        siif_fondos["nro_expte"] = (
-            siif_fondos["nro_fondo"]
-            .map(fondo_a_expte)
-            .fillna(NRO_EXPTE_SIN_GASTOS_PLACEHOLDER)
+        mapeo = siif_fondos["nro_fondo"].map(fondo_a_expte)
+        sin_rendir = mapeo.isna()
+        nro_expte_sin_rendir = (
+            siif_fondos.loc[sin_rendir, "nro_fondo"].astype(str)
+            + NRO_EXPTE_SIN_RENDIR_SUFFIX
         )
-        # nro_fondo de los comprobantes agrupados bajo el placeholder:
-        # no tienen gasto, pero el campo sigue viniendo de SIIF
-        # (rfondos04). Se captura antes del groupby que descarta la
-        # columna nro_fondo.
-        fondos_sin_gastos: Optional[str] = self._unir_nro_fondos(
-            siif_fondos.loc[
-                siif_fondos["nro_expte"] == NRO_EXPTE_SIN_GASTOS_PLACEHOLDER,
-                "nro_fondo",
+        # astype(object) antes del loc: si ningún fondo matchea, el map
+        # devuelve float64 y asignarle strings tronaría (TypeError).
+        siif_fondos["nro_expte"] = mapeo.astype(object)
+        siif_fondos.loc[sin_rendir, "nro_expte"] = nro_expte_sin_rendir
+        # Cada fila sintética conserva su fondo en siif_nro_fondo.
+        expte_a_fondos = pd.concat(
+            [
+                expte_a_fondos,
+                pd.Series(
+                    siif_fondos.loc[sin_rendir, "nro_fondo"].astype(str).to_numpy(),
+                    index=nro_expte_sin_rendir.to_numpy(),
+                ),
             ]
         )
         siif_fondos["ejercicio"] = ejercicio
@@ -497,7 +507,7 @@ class ControlViaticosService(
             "sscc_anticipo",
             "sscc_reversion",
             "sscc_reembolso",
-            "sscc_gasto_total",
+            "sscc_egreso_total",
         ]
         df[metric_cols] = df[metric_cols].fillna(0.0).astype(float)
 
@@ -511,7 +521,7 @@ class ControlViaticosService(
                     "sscc_anticipo",
                     "sscc_reversion",
                     "sscc_reembolso",
-                    "sscc_gasto_total",
+                    "sscc_egreso_total",
                 ]
             ]
             .sum()
@@ -521,24 +531,27 @@ class ControlViaticosService(
         # orden que el reporte): es constante por expediente, así que
         # se calcula después del groupby final. Las filas solo
         # presentes en el banco quedan en None (el campo viene del
-        # SIIF) y la fila placeholder conserva su(s) fondo(s). El
-        # astype(object) evita que un mapa vacío produzca float64 y
-        # rompa la asignación del placeholder; el where final garantiza
-        # None explícito en la fuente (nunca NaN), sin depender del
-        # saneador final ni de la serialización de la ruta: así ninguna
-        # fila sscc puede perderse por un NaN en este campo.
+        # SIIF); las filas sintéticas "<fondo> SIN RENDIR" traen su
+        # propio fondo (expte_a_fondos las incluye). El astype(object)
+        # evita que un mapa vacío produzca float64, y el where final
+        # garantiza None explícito en la fuente (nunca NaN), sin
+        # depender del saneador final ni de la serialización de la ruta.
         siif_nro_fondo = df["nro_expte"].map(expte_a_fondos).astype(object)
-        if fondos_sin_gastos is not None:
-            siif_nro_fondo.loc[df["nro_expte"] == NRO_EXPTE_SIN_GASTOS_PLACEHOLDER] = (
-                fondos_sin_gastos
-            )
         siif_nro_fondo = siif_nro_fondo.where(pd.notna(siif_nro_fondo), None)
         df.insert(2, "siif_nro_fondo", siif_nro_fondo)
+        # Signos SIIF: la rendición (372) y la reversión (REV) se
+        # guardan en negativo (criterio de egreso), de modo que saldo y
+        # egreso total son sumas directas. Se resta en vez de multiplicar
+        # por -1 para no dejar -0.0 en las filas sin importe.
+        df["siif_rendicion"] = 0.0 - df["siif_rendicion"]
+        df["siif_reversion"] = 0.0 - df["siif_reversion"]
         df["siif_saldo_anticipo"] = (
-            df.siif_anticipo - df.siif_reversion - df.siif_rendicion
+            df.siif_anticipo + df.siif_reversion + df.siif_rendicion
         )
-        df["siif_gasto_total"] = df.siif_rendicion + df.siif_reembolso
-        df["dif_gasto_total"] = df["siif_gasto_total"] - df["sscc_gasto_total"]
+        df["siif_egreso_total"] = (
+            df.siif_anticipo + df.siif_reversion + df.siif_reembolso
+        )
+        df["dif_egreso_total"] = df["siif_egreso_total"] - df["sscc_egreso_total"]
 
         if df.empty:
             return []
@@ -596,7 +609,7 @@ class ControlViaticosService(
             )
             # Mismo criterio de orden que la grilla del frontend
             # (``_ordenar_control_viaticos``): primero las filas con
-            # diferencia de gasto total (por valor absoluto descendente)
+            # diferencia de egreso total (por valor absoluto descendente)
             # y, en segundo lugar, por nro_expte de menor a mayor.
             control_rendicion = self._ordenar_para_exportacion(control_rendicion)
 
@@ -633,7 +646,7 @@ class ControlViaticosService(
         Criterio (idéntico a ``_ordenar_control_viaticos`` de
         ``invico_streamlit``):
 
-        1. Primero las filas con ``dif_gasto_total`` distinto de cero
+        1. Primero las filas con ``dif_egreso_total`` distinto de cero
            (tolerancia de un centavo), ordenadas por el valor ABSOLUTO
            de la diferencia en orden descendente: así diferencias de
            igual magnitud y signo opuesto (p.ej. -5500 y 5500) quedan
@@ -652,19 +665,19 @@ class ControlViaticosService(
 
         Returns:
             DataFrame ordenado (o el original sin cambios si está vacío
-            o no contiene la columna ``dif_gasto_total``).
+            o no contiene la columna ``dif_egreso_total``).
         """
-        if df.empty or "dif_gasto_total" not in df.columns:
+        if df.empty or "dif_egreso_total" not in df.columns:
             return df
 
         ordenado = df.copy()
         abs_dif: pd.Series = (
-            pd.to_numeric(ordenado["dif_gasto_total"], errors="coerce")
+            pd.to_numeric(ordenado["dif_egreso_total"], errors="coerce")
             .fillna(0.0)
             .abs()
         )
         ordenado["_abs_dif"] = abs_dif
-        # Tolerancia 0.01 (centavo): diferencia real de gasto total.
+        # Tolerancia 0.01 (centavo): diferencia real de egreso total.
         ordenado["_tiene_dif"] = (abs_dif > 0.01).astype("int8")
 
         by: list[str] = ["_tiene_dif", "_abs_dif"]

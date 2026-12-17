@@ -27,14 +27,25 @@ class ControlViaticosRendicionReport(BaseModel):
     siif_anticipo: float
     siif_rendicion: float
     siif_reversion: float
-    siif_saldo_anticipo: float
+    siif_saldo_anticipo: float  # anticipo + reversión + rendición (firmados)
     siif_reembolso: float
-    siif_gasto_total: float
+    # Egresos SIIF = anticipo + reversión + reembolso (reversión y
+    # rendición en signo negativo). Los AliasChoices permiten leer
+    # snapshots persistidos con los nombres antiguos (*_gasto_total).
+    siif_egreso_total: float = Field(
+        validation_alias=AliasChoices("siif_egreso_total", "siif_gasto_total")
+    )
     sscc_anticipo: float
     sscc_reversion: float
     sscc_reembolso: float
-    sscc_gasto_total: float
-    dif_gasto_total: float
+    # Egresos SSCC = anticipo + reversión + reembolso (mismo criterio
+    # que siif_egreso_total, para que la diferencia sea comparable).
+    sscc_egreso_total: float = Field(
+        validation_alias=AliasChoices("sscc_egreso_total", "sscc_gasto_total")
+    )
+    dif_egreso_total: float = Field(
+        validation_alias=AliasChoices("dif_egreso_total", "dif_gasto_total")
+    )
 
 
 # -------------------------------------------------

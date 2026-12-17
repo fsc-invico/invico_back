@@ -93,16 +93,16 @@ def fila_valida(ejercicio: int) -> dict:
         "nro_expte": "9000012024",
         "siif_nro_fondo": "F1",
         "siif_anticipo": 100.0,
-        "siif_rendicion": 70.0,
-        "siif_reversion": 30.0,
+        "siif_rendicion": -70.0,
+        "siif_reversion": -30.0,
         "siif_saldo_anticipo": 0.0,
         "siif_reembolso": 10.0,
-        "siif_gasto_total": 80.0,
+        "siif_egreso_total": 80.0,
         "sscc_anticipo": 100.0,
         "sscc_reversion": 0.0,
         "sscc_reembolso": 0.0,
-        "sscc_gasto_total": 100.0,
-        "dif_gasto_total": -20.0,
+        "sscc_egreso_total": 100.0,
+        "dif_egreso_total": -20.0,
     }
 
 
@@ -168,7 +168,7 @@ class TestComputeControlViaticos(unittest.IsolatedAsyncioTestCase):
 
     # -------------------------------------------------
     async def test_compute_cruce_happy_path(self) -> None:
-        """Verifica las derivadas del cruce (saldo, gasto total, dif)."""
+        """Verifica las derivadas del cruce (saldo, egreso total, dif)."""
         servicio = construir_servicio(RepositorioFalso())
         fondos = pd.DataFrame(
             [
@@ -227,23 +227,23 @@ class TestComputeControlViaticos(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fila["nro_expte"], "9000012024")
         self.assertEqual(fila["siif_nro_fondo"], "F1")
         self.assertEqual(fila["siif_anticipo"], 100.0)
-        self.assertEqual(fila["siif_reversion"], 30.0)
-        self.assertEqual(fila["siif_rendicion"], 70.0)
+        self.assertEqual(fila["siif_reversion"], -30.0)
+        self.assertEqual(fila["siif_rendicion"], -70.0)
         self.assertEqual(fila["siif_reembolso"], 10.0)
-        self.assertEqual(fila["siif_saldo_anticipo"], 0.0)  # 100 - 30 - 70
-        self.assertEqual(fila["siif_gasto_total"], 80.0)  # 70 + 10
-        self.assertEqual(fila["sscc_gasto_total"], 100.0)
-        self.assertEqual(fila["dif_gasto_total"], -20.0)  # 80 - 100
+        self.assertEqual(fila["siif_saldo_anticipo"], 0.0)  # 100 + (-30) + (-70)
+        self.assertEqual(fila["siif_egreso_total"], 80.0)  # 100 + (-30) + 10
+        self.assertEqual(fila["sscc_egreso_total"], 100.0)
+        self.assertEqual(fila["dif_egreso_total"], -20.0)  # 80 - 100
 
     # -------------------------------------------------
     async def test_generate_mantiene_filas_solo_sscc_en_la_serializacion(
         self,
     ) -> None:
-        """La serialización de /generate (response_model + exclude_none)
-        no elimina las filas sscc sin contraparte en SIIF: validan contra
-        el modelo, conservan sus importes y la fila completa llega al
-        cliente (la clave ``siif_nro_fondo`` se omite por exclude_none,
-        pero la fila nunca desaparece)."""
+        """La serialización de /generate (response_model, sin
+        exclude_none) no elimina las filas sscc sin contraparte en SIIF:
+        validan contra el modelo, conservan sus importes y todas las
+        filas llegan al cliente con ``siif_nro_fondo`` explícito (null
+        cuando el expediente no tiene fondo SIIF)."""
         servicio = construir_servicio(RepositorioFalso())
         fondos = pd.DataFrame(
             [{"nro_fondo": "F1", "tipo_comprobante": "PA3", "importe": 100.0}]
@@ -287,8 +287,8 @@ class TestComputeControlViaticos(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(salida), 2)
         solo_sscc = next(s for s in salida if s["nro_expte"] == "90009992024")
-        self.assertEqual(solo_sscc["sscc_gasto_total"], 25.0)
-        self.assertEqual(solo_sscc["siif_gasto_total"], 0.0)
+        self.assertEqual(solo_sscc["sscc_egreso_total"], 25.0)
+        self.assertEqual(solo_sscc["siif_egreso_total"], 0.0)
         # La clave SIEMPRE presente: null explícito, nunca ausente
         # (filas sin la clave se perdían en el pipeline cliente -> POST).
         self.assertIn("siif_nro_fondo", solo_sscc)
@@ -551,7 +551,7 @@ class TestExportControlViaticos(unittest.IsolatedAsyncioTestCase):
         """La hoja sube primero las diferencias y luego por nro_expte.
 
         Mismo criterio que la grilla del frontend
-        (``_ordenar_control_viaticos``): filas con ``dif_gasto_total``
+        (``_ordenar_control_viaticos``): filas con ``dif_egreso_total``
         distinto de cero primero, ordenadas por valor absoluto
         descendente (-5500 y 5500 contiguas) y, después, las filas sin
         diferencia; en ambos grupos, ``nro_expte`` de menor a mayor.
@@ -560,7 +560,7 @@ class TestExportControlViaticos(unittest.IsolatedAsyncioTestCase):
         def fila(nro_expte: str, dif: float) -> dict:
             datos = fila_valida(2024)
             datos["nro_expte"] = nro_expte
-            datos["dif_gasto_total"] = dif
+            datos["dif_egreso_total"] = dif
             return datos
 
         filas = [
