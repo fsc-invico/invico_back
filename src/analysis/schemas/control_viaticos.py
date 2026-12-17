@@ -20,6 +20,10 @@ class ControlViaticosRendicionReport(BaseModel):
     ejercicio: int
     # mes: str
     nro_expte: str
+    # nro_fondo del SIIF (rfondos04/gastos) del expediente; None cuando
+    # la fila existe solo en el banco (sscc), ya que el campo viene del
+    # SIIF.
+    siif_nro_fondo: Optional[str] = None
     siif_anticipo: float
     siif_rendicion: float
     siif_reversion: float

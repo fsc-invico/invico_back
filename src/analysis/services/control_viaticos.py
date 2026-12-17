@@ -3,7 +3,7 @@ __all__ = ["ControlViaticosService", "ControlViaticosServiceDependency"]
 import asyncio
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, List
+from typing import Annotated, Any, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -266,6 +266,25 @@ class ControlViaticosService(
         return f"{id_institucion}{nro_expediente}{anio}"
 
     # --------------------------------------------------
+    @staticmethod
+    def _unir_nro_fondos(valores: pd.Series) -> Optional[str]:
+        """Une los nro_fondo distintos de un expediente en un string.
+
+        Un mismo expediente puede reunir más de un fondo (p.ej. dos
+        anticipos rendidos juntos); se devuelven ordenados y separados
+        por coma ("F1, F2"). Si la serie está vacía o toda nula,
+        retorna ``None``.
+
+        Args:
+            valores: Serie con los ``nro_fondo`` de un grupo.
+
+        Returns:
+            Los fondos unidos por coma ordenados, o ``None``.
+        """
+        fondos = sorted({str(valor) for valor in valores if pd.notna(valor)})
+        return ", ".join(fondos) if fondos else None
+
+    # --------------------------------------------------
     async def compute_control_rendicion(
         self, params: ControlViaticosFilter
     ) -> List[dict]:
@@ -282,6 +301,11 @@ class ControlViaticosService(
         contraparte en SIIF gastos (aún no rendidos) se incluyen igual
         con ``NRO_EXPTE_SIN_GASTOS_PLACEHOLDER`` ("SIN NRO EXPTE") en
         lugar de quedar fuera del cruce.
+
+        El campo ``siif_nro_fondo`` (luego de ``nro_expte``) se deriva
+        solo del SIIF: los gastos aportan el fondo de cada expediente
+        y la fila placeholder conserva el de sus comprobantes; las
+        filas que existen únicamente en el banco quedan en ``None``.
 
         Los lados vacíos se rellenan con columnas sintéticas para que
         los ``merge``/``groupby`` no truenen cuando todavía no hay
@@ -391,10 +415,30 @@ class ControlViaticosService(
             .drop_duplicates(subset=["nro_fondo"], keep="first")
             .set_index("nro_fondo")["nro_expte"]
         )
+        # ``siif_nro_fondo`` por expediente: lo aportan los gastos SIIF
+        # (372/373), que son los que vinculan nro_expte con nro_fondo.
+        # Las filas que solo existen en el banco no matchean acá y
+        # quedan en None (el campo viene del SIIF).
+        expte_a_fondos = (
+            siif.dropna(subset=["nro_expte", "nro_fondo"])
+            .drop_duplicates(subset=["nro_expte", "nro_fondo"])
+            .groupby("nro_expte")["nro_fondo"]
+            .agg(self._unir_nro_fondos)
+        )
         siif_fondos["nro_expte"] = (
             siif_fondos["nro_fondo"]
             .map(fondo_a_expte)
             .fillna(NRO_EXPTE_SIN_GASTOS_PLACEHOLDER)
+        )
+        # nro_fondo de los comprobantes agrupados bajo el placeholder:
+        # no tienen gasto, pero el campo sigue viniendo de SIIF
+        # (rfondos04). Se captura antes del groupby que descarta la
+        # columna nro_fondo.
+        fondos_sin_gastos: Optional[str] = self._unir_nro_fondos(
+            siif_fondos.loc[
+                siif_fondos["nro_expte"] == NRO_EXPTE_SIN_GASTOS_PLACEHOLDER,
+                "nro_fondo",
+            ]
         )
         siif_fondos["ejercicio"] = ejercicio
         siif_fondos = (
@@ -473,6 +517,19 @@ class ControlViaticosService(
             .sum()
             .reset_index()
         )
+        # ``siif_nro_fondo`` se inserta junto a ``nro_expte`` (mismo
+        # orden que el reporte): es constante por expediente, así que
+        # se calcula después del groupby final. Las filas solo
+        # presentes en el banco quedan en None (el campo viene del
+        # SIIF) y la fila placeholder conserva su(s) fondo(s). El
+        # astype(object) evita que un mapa vacío produzca float64 y
+        # rompa la asignación del placeholder (y permite celdas None).
+        siif_nro_fondo = df["nro_expte"].map(expte_a_fondos).astype(object)
+        if fondos_sin_gastos is not None:
+            siif_nro_fondo.loc[df["nro_expte"] == NRO_EXPTE_SIN_GASTOS_PLACEHOLDER] = (
+                fondos_sin_gastos
+            )
+        df.insert(2, "siif_nro_fondo", siif_nro_fondo)
         df["siif_saldo_anticipo"] = (
             df.siif_anticipo - df.siif_reversion - df.siif_rendicion
         )

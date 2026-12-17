@@ -91,6 +91,7 @@ def fila_valida(ejercicio: int) -> dict:
     return {
         "ejercicio": ejercicio,
         "nro_expte": "9000012024",
+        "siif_nro_fondo": "F1",
         "siif_anticipo": 100.0,
         "siif_rendicion": 70.0,
         "siif_reversion": 30.0,
@@ -224,6 +225,7 @@ class TestComputeControlViaticos(unittest.IsolatedAsyncioTestCase):
         fila = filas[0]
         self.assertEqual(fila["ejercicio"], 2024)
         self.assertEqual(fila["nro_expte"], "9000012024")
+        self.assertEqual(fila["siif_nro_fondo"], "F1")
         self.assertEqual(fila["siif_anticipo"], 100.0)
         self.assertEqual(fila["siif_reversion"], 30.0)
         self.assertEqual(fila["siif_rendicion"], 70.0)
