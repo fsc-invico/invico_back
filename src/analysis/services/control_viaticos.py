@@ -523,12 +523,16 @@ class ControlViaticosService(
         # presentes en el banco quedan en None (el campo viene del
         # SIIF) y la fila placeholder conserva su(s) fondo(s). El
         # astype(object) evita que un mapa vacío produzca float64 y
-        # rompa la asignación del placeholder (y permite celdas None).
+        # rompa la asignación del placeholder; el where final garantiza
+        # None explícito en la fuente (nunca NaN), sin depender del
+        # saneador final ni de la serialización de la ruta: así ninguna
+        # fila sscc puede perderse por un NaN en este campo.
         siif_nro_fondo = df["nro_expte"].map(expte_a_fondos).astype(object)
         if fondos_sin_gastos is not None:
             siif_nro_fondo.loc[df["nro_expte"] == NRO_EXPTE_SIN_GASTOS_PLACEHOLDER] = (
                 fondos_sin_gastos
             )
+        siif_nro_fondo = siif_nro_fondo.where(pd.notna(siif_nro_fondo), None)
         df.insert(2, "siif_nro_fondo", siif_nro_fondo)
         df["siif_saldo_anticipo"] = (
             df.siif_anticipo - df.siif_reversion - df.siif_rendicion

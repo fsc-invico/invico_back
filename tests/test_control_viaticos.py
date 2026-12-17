@@ -29,7 +29,7 @@ from unittest import mock
 
 import pandas as pd
 from fastapi import HTTPException
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from src.analysis.routes.control_viaticos import control_viaticos_router
 from src.analysis.schemas import (
@@ -234,6 +234,68 @@ class TestComputeControlViaticos(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fila["siif_gasto_total"], 80.0)  # 70 + 10
         self.assertEqual(fila["sscc_gasto_total"], 100.0)
         self.assertEqual(fila["dif_gasto_total"], -20.0)  # 80 - 100
+
+    # -------------------------------------------------
+    async def test_generate_mantiene_filas_solo_sscc_en_la_serializacion(
+        self,
+    ) -> None:
+        """La serialización de /generate (response_model + exclude_none)
+        no elimina las filas sscc sin contraparte en SIIF: validan contra
+        el modelo, conservan sus importes y la fila completa llega al
+        cliente (la clave ``siif_nro_fondo`` se omite por exclude_none,
+        pero la fila nunca desaparece)."""
+        servicio = construir_servicio(RepositorioFalso())
+        fondos = pd.DataFrame(
+            [{"nro_fondo": "F1", "tipo_comprobante": "PA3", "importe": 100.0}]
+        )
+        gastos = pd.DataFrame(
+            [
+                {
+                    "ejercicio": 2024,
+                    "nro_expte": "9000012024",
+                    "nro_fondo": "F1",
+                    "partida": "372",
+                    "importe": 60.0,
+                }
+            ]
+        )
+        banco = pd.DataFrame(
+            [
+                {"nro_expte": "9000012024", "cod_imputacion": "029", "importe": 30.0},
+                # Sin contraparte en SIIF (rendición aún no registrada).
+                {"nro_expte": "90009992024", "cod_imputacion": "040", "importe": 25.0},
+            ]
+        )
+
+        with mock.patch.object(
+            servicio, "generate_siif_fondo", new=mock.AsyncMock(return_value=fondos)
+        ), mock.patch.object(
+            servicio, "generate_siif_gastos", new=mock.AsyncMock(return_value=gastos)
+        ), mock.patch.object(
+            servicio, "generate_banco", new=mock.AsyncMock(return_value=banco)
+        ):
+            filas = await servicio.compute_control_rendicion(
+                params=ControlViaticosFilter(ejercicio=2024)
+            )
+
+        # Replica exactamente lo que hace la ruta /generate con su
+        # response_model (sin exclude_none): todas las filas llegan con
+        # la clave siif_nro_fondo, en null cuando no hay fondo SIIF.
+        adaptador: TypeAdapter = TypeAdapter(List[ControlViaticosRendicionReport])
+        validadas = adaptador.validate_python(filas)
+        salida = adaptador.dump_python(validadas, exclude_none=False)
+
+        self.assertEqual(len(salida), 2)
+        solo_sscc = next(s for s in salida if s["nro_expte"] == "90009992024")
+        self.assertEqual(solo_sscc["sscc_gasto_total"], 25.0)
+        self.assertEqual(solo_sscc["siif_gasto_total"], 0.0)
+        # La clave SIEMPRE presente: null explícito, nunca ausente
+        # (filas sin la clave se perdían en el pipeline cliente -> POST).
+        self.assertIn("siif_nro_fondo", solo_sscc)
+        self.assertIsNone(solo_sscc["siif_nro_fondo"])
+        # La fila con fondo SIIF la conserva.
+        con_fondo = next(s for s in salida if s["nro_expte"] == "9000012024")
+        self.assertEqual(con_fondo["siif_nro_fondo"], "F1")
 
     # -------------------------------------------------
     async def test_compute_con_lados_vacios_devuelve_vacio(self) -> None:

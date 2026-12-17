@@ -35,7 +35,12 @@ control_viaticos_router = factory.get_router()
         "backend (sin persistir; el snapshot lo congela el POST)"
     ),
     response_model=List[ControlViaticosRendicionReport],
-    response_model_exclude_none=True,
+    # SIN exclude_none: todas las filas deben traer la clave
+    # ``siif_nro_fondo`` (null cuando el expediente no tiene fondo SIIF,
+    # p.ej. filas solo-sscc). Con exclude_none esas filas llegaban SIN
+    # la clave y el pipeline cliente -> POST descartaba exactamente las
+    # 54 filas con None (registro verificado: el snapshot quedaba en 605
+    # de 659 y perdía los movimientos sscc sin contraparte SIIF).
 )
 async def generate(
     params: Annotated[ControlViaticosGenerateFilter, Depends()],
