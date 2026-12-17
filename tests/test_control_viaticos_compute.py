@@ -7,6 +7,10 @@ quedaban fuera del resultado. Cubre:
 - Expediente solo en sscc -> se incluye con las columnas ``siif_`` en 0.
 - Expediente con reembolso 373 pero sin rendición 372 -> conserva
   ``siif_reembolso``.
+- Comprobante de fondo (PA3/REV) sin contraparte en SIIF gastos -> se
+  incluye agrupado bajo ``NRO_EXPTE_SIN_GASTOS_PLACEHOLDER``.
+- Comprobante de fondo con gasto 373 (sin 372) -> se vincula al
+  ``nro_expte`` de ese gasto.
 - Lados vacíos (sin SIIF / sin banco / sin datos) -> no truena.
 - Cada fila valida contra ``ControlViaticosRendicionReport``
   (``ejercicio`` debe ser entero, no float).
@@ -28,6 +32,7 @@ from src.analysis.schemas import (
 )
 from src.analysis.services.control_viaticos import (
     NRO_EXPTE_PLACEHOLDER,
+    NRO_EXPTE_SIN_GASTOS_PLACEHOLDER,
     ControlViaticosService,
 )
 
@@ -172,6 +177,9 @@ class TestComputeControlRendicion(unittest.TestCase):
         reembolso = filas[EXPTE_REEMBOLSO]
         self.assertEqual(reembolso["siif_reembolso"], 20.0)
         self.assertEqual(reembolso["siif_rendicion"], 0.0)
+        # El fondo F2 (PA3 50) tiene contraparte en gastos (373 del
+        # mismo nro_fondo): su anticipo se vincula a ese expediente.
+        self.assertEqual(reembolso["siif_anticipo"], 50.0)
         self.assertEqual(reembolso["siif_gasto_total"], 20.0)
         self.assertEqual(reembolso["sscc_anticipo"], 30.0)
         self.assertEqual(reembolso["dif_gasto_total"], -10.0)
@@ -275,6 +283,86 @@ class TestComputeControlRendicion(unittest.TestCase):
         self.assertEqual(placeholder["dif_gasto_total"], -15.0)
         self.assertEqual(placeholder["ejercicio"], EJERCICIO)
         ControlViaticosRendicionReport(**placeholder)
+
+    # -------------------------------------------------
+    def test_fondo_sin_rendicion_usa_placeholder(self) -> None:
+        """Un comprobante de fondo (PA3) sin contraparte en SIIF gastos
+        no se pierde del cruce: aparece con ``nro_expte`` igual a
+        ``NRO_EXPTE_SIN_GASTOS_PLACEHOLDER`` y su anticipo en la fila."""
+        fondos, gastos, banco = _datos_completos()
+        fondos = pd.concat(
+            [
+                fondos,
+                pd.DataFrame(
+                    [{"nro_fondo": "F3", "tipo_comprobante": "PA3", "importe": 80.0}]
+                ),
+            ],
+            ignore_index=True,
+        )
+        servicio = _crear_servicio(fondos=fondos, gastos=gastos, banco=banco)
+
+        filas: Dict[str, dict] = {
+            f["nro_expte"]: f for f in _calcular(servicio)
+        }
+
+        self.assertIn(NRO_EXPTE_SIN_GASTOS_PLACEHOLDER, filas)
+        sin_gastos = filas[NRO_EXPTE_SIN_GASTOS_PLACEHOLDER]
+        self.assertEqual(sin_gastos["ejercicio"], EJERCICIO)
+        self.assertIsInstance(sin_gastos["ejercicio"], int)
+        self.assertEqual(sin_gastos["siif_anticipo"], 80.0)
+        self.assertEqual(sin_gastos["siif_reversion"], 0.0)
+        self.assertEqual(sin_gastos["siif_rendicion"], 0.0)
+        self.assertEqual(sin_gastos["siif_reembolso"], 0.0)
+        self.assertEqual(sin_gastos["siif_saldo_anticipo"], 80.0)
+        self.assertEqual(sin_gastos["sscc_gasto_total"], 0.0)
+        self.assertEqual(sin_gastos["dif_gasto_total"], 0.0)
+        ControlViaticosRendicionReport(**sin_gastos)
+
+    # -------------------------------------------------
+    def test_fondos_sin_gastos_agrupan_en_una_sola_fila(self) -> None:
+        """Sin gastos del ejercicio todos los comprobantes de fondos
+        quedan agrupados bajo el placeholder (una fila por ejercicio,
+        igual que los movimientos de banco sin expediente)."""
+        fondos, _, banco = _datos_completos()
+        servicio = _crear_servicio(
+            fondos=fondos,
+            gastos=pd.DataFrame(
+                columns=["ejercicio", "nro_expte", "nro_fondo", "partida", "importe"]
+            ),
+            banco=banco,
+        )
+
+        filas: Dict[str, dict] = {
+            f["nro_expte"]: f for f in _calcular(servicio)
+        }
+
+        self.assertIn(NRO_EXPTE_SIN_GASTOS_PLACEHOLDER, filas)
+        sin_gastos = filas[NRO_EXPTE_SIN_GASTOS_PLACEHOLDER]
+        # F1 (100) + F2 (50) van juntos en la fila sin expediente.
+        self.assertEqual(sin_gastos["siif_anticipo"], 150.0)
+        self.assertEqual(sin_gastos["siif_saldo_anticipo"], 150.0)
+        # Los expedientes del banco siguen apareciendo aparte.
+        self.assertIn(EXPTE_REEMBOLSO, filas)
+        self.assertIn(EXPTE_SOLO_BANCO, filas)
+        ControlViaticosRendicionReport(**sin_gastos)
+
+    # -------------------------------------------------
+    def test_fondo_con_gasto_373_se_vincula_a_su_expte(self) -> None:
+        """Un fondo cuya única contraparte en gastos es una reembolso
+        373 (sin rendición 372) NO va al placeholder: su anticipo se
+        vincula al nro_expte de ese gasto."""
+        fondos, gastos, banco = _datos_completos()
+        servicio = _crear_servicio(fondos=fondos, gastos=gastos, banco=banco)
+
+        filas: Dict[str, dict] = {
+            f["nro_expte"]: f for f in _calcular(servicio)
+        }
+
+        self.assertNotIn(NRO_EXPTE_SIN_GASTOS_PLACEHOLDER, filas)
+        # F2 (PA3 50) tiene gasto 373 en EXPTE_REEMBOLSO.
+        reembolso = filas[EXPTE_REEMBOLSO]
+        self.assertEqual(reembolso["siif_anticipo"], 50.0)
+        self.assertEqual(reembolso["siif_reembolso"], 20.0)
 
     # -------------------------------------------------
     def test_todo_vacio_devuelve_lista_vacia(self) -> None:

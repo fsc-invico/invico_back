@@ -42,6 +42,13 @@ SPREADSHEET_KEY_CONTROL_VIATICOS: str = "1alo5UBd7YRIBhSXqfo_c5Lz8JBfU3CXrVC0XOm
 # cruce (llegan con las columnas ``siif_`` en 0).
 NRO_EXPTE_PLACEHOLDER: str = "000000000000"
 
+# nro_expte asignado a los comprobantes de SIIF fondos (PA3/REV) que
+# todavía no tienen contraparte en SIIF gastos (fondo aún no rendido):
+# sin un gasto del mismo nro_fondo no hay expediente que heredar, pero
+# no se los pierde del cruce (quedan agrupados en una sola fila por
+# ejercicio, igual que los movimientos de banco sin expediente).
+NRO_EXPTE_SIN_GASTOS_PLACEHOLDER: str = "SIN NRO EXPTE"
+
 # Serializa las exportaciones para que dos tareas simultáneas no
 # intercaleen sus chunks dentro de la misma hoja.
 _export_lock: asyncio.Lock = asyncio.Lock()
@@ -270,6 +277,12 @@ class ControlViaticosService(
         derivadas ``siif_saldo_anticipo``, ``siif_gasto_total`` y
         ``dif_gasto_total``.
 
+        El ``nro_expte`` de cada comprobante de fondo se obtiene del
+        gasto del mismo ``nro_fondo`` (372 o 373); los fondos sin
+        contraparte en SIIF gastos (aún no rendidos) se incluyen igual
+        con ``NRO_EXPTE_SIN_GASTOS_PLACEHOLDER`` ("SIN NRO EXPTE") en
+        lugar de quedar fuera del cruce.
+
         Los lados vacíos se rellenan con columnas sintéticas para que
         los ``merge``/``groupby`` no truenen cuando todavía no hay
         datos crudos de un sistema (mismo criterio que
@@ -363,21 +376,44 @@ class ControlViaticosService(
         siif_rendicion = siif.loc[siif["partida"] == "372"]
         siif_rendicion = siif_rendicion.rename(columns={"importe": "siif_rendicion"})
         siif_rendicion = (
-            siif_rendicion.groupby(groupby_cols + ["nro_fondo"])[["siif_rendicion"]]
+            siif_rendicion.groupby(groupby_cols)[["siif_rendicion"]].sum().reset_index()
+        )
+
+        # El nro_expte de cada comprobante de fondo (PA3/REV) sale de los
+        # gastos del mismo nro_fondo (rendición 372 o reembolso 373). Un
+        # fondo sin contraparte en SIIF gastos (aún no rendido) no tiene
+        # expediente que heredar: se incluye igual en el cruce con
+        # ``NRO_EXPTE_SIN_GASTOS_PLACEHOLDER``, agrupado en una sola fila
+        # por ejercicio (mismo criterio que los movimientos de banco sin
+        # expediente, que usan ``NRO_EXPTE_PLACEHOLDER``).
+        fondo_a_expte = (
+            siif.dropna(subset=["nro_fondo", "nro_expte"])
+            .drop_duplicates(subset=["nro_fondo"], keep="first")
+            .set_index("nro_fondo")["nro_expte"]
+        )
+        siif_fondos["nro_expte"] = (
+            siif_fondos["nro_fondo"]
+            .map(fondo_a_expte)
+            .fillna(NRO_EXPTE_SIN_GASTOS_PLACEHOLDER)
+        )
+        siif_fondos["ejercicio"] = ejercicio
+        siif_fondos = (
+            siif_fondos.groupby(groupby_cols)[["siif_anticipo", "siif_reversion"]]
             .sum()
             .reset_index()
         )
 
-        df = siif_rendicion.merge(
-            siif_fondos, how="left", left_on="nro_fondo", right_on="nro_fondo"
-        )
-        df = (
-            df.groupby(groupby_cols)[
-                ["siif_rendicion", "siif_anticipo", "siif_reversion"]
-            ]
-            .sum()
-            .reset_index()
-        )
+        # Outer join por nro_expte: la rendición sin comprobante de
+        # fondo y el comprobante de fondo aún no rendido conviven en el
+        # cruce (los lados faltantes quedan en NaN y se normalizan más
+        # abajo con fillna antes del groupby final). Las claves se
+        # normalizan porque con lados vacíos pandas deja columnas en
+        # dtype object/float64 y el merge outer truena.
+        siif_rendicion["ejercicio"] = siif_rendicion["ejercicio"].astype("int64")
+        siif_fondos["ejercicio"] = siif_fondos["ejercicio"].astype("int64")
+        siif_rendicion["nro_expte"] = siif_rendicion["nro_expte"].astype(object)
+        siif_fondos["nro_expte"] = siif_fondos["nro_expte"].astype(object)
+        df = siif_rendicion.merge(siif_fondos, how="outer", on=groupby_cols)
 
         siif_reembolso = siif.loc[siif["partida"] == "373"]
         siif_reembolso = siif_reembolso.rename(columns={"importe": "siif_reembolso"})
